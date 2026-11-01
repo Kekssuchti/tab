@@ -95,6 +95,7 @@ _EXPERIMENT_NAMES: dict[tuple[str, str, str | None, str | None], str] = {
     # Constant total budget with a shifting MIMIC/TUDD composition, both centers.
     (COMPOSITION, "mortality", None, None): "mixed_fixed_size_mortality",
     (COMPOSITION, "LOS7", None, None): "mixed_fixed_size_LOS7",
+    (COMPOSITION, "hours_to_readmit_72", None, None): "mixed_fixed_size_hours_to_readmit_72",
     # Full EUH training pool plus a growing local MIMIC contribution.
     (AUGMENTATION_FULL_EXTERNAL, "mortality", "tudd", "mimic"): "mixed_sample_size_mimic_mortality",
     (AUGMENTATION_FULL_EXTERNAL, "mortality", "mimic", "tudd"): "mixed_sample_size_tudd_mortality",

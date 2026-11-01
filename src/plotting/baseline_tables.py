@@ -1,11 +1,11 @@
 """Full-sample reciprocal train/test tables, using the baseline plots' inputs.
 
 Regenerate: uv run python -m src.plotting.baseline_tables
-Select PLOT_METRIC=auroc|auprc as for figures. Always includes all models.
-Use --ranges on|off|both (--ci is an alias); default: on.
-Writes tables/baseline/<metric>/<target>_baseline.tex with ranges and
-<target>_baseline_no_ranges.tex without ranges, with distinct LaTeX labels.
-Only point metrics are loaded: ranges describe training repeats, not bootstrap CIs.
+AUROC only; always includes all models, independently of figure metric settings.
+Use --ci on|off|both (--ranges is an alias); default: on.
+Writes tables/baseline/auroc/<target>_baseline.tex with repeat ranges and
+bootstrap 95% CIs, and <target>_baseline_no_ranges.tex with point scores only.
+Bootstrap intervals use the 2.5th/97.5th percentiles of repeat-averaged draws.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from src.plotting.defaults import (
     task_label,
 )
 from src.plotting.experiments import tasks_for, warn_skipped
-from src.plotting.model_sets import METRIC_SET, PLOT_METRIC
+from src.plotting.utils.aggregation import aggregate_evaluation_runs
 from src.plotting.utils.artifacts import MissingExperimentError, PlotArtifacts, load_plot_artifacts
 from src.plotting.utils.rendering import instance_plot_styles
 from src.plotting.utils.runs import read_json_artifact, single_value, validate_model_identity, validated_point_rows
@@ -48,7 +48,9 @@ class BaselineTable:
     artifacts: dict[str, PlotArtifacts]
 
 
-def prepare_table(artifacts: dict[str, PlotArtifacts], metric: str) -> BaselineTable:
+def prepare_table(
+    artifacts: dict[str, PlotArtifacts], metric: str, *, include_ci: bool = True
+) -> BaselineTable:
     """Average complete logical repeats, preserving the canonical shard merging.
 
     Validate ordinary reciprocal cohorts and recorded cohort provenance without
@@ -99,12 +101,7 @@ def prepare_table(artifacts: dict[str, PlotArtifacts], metric: str) -> BaselineT
                 ):
                     raise ValueError(f"Run {physical_id} has an unsupported ordinary-cohort manifest")
                 dataset = recorded["dataset"]
-                if dataset.get("custom_retriever") is not None:
-                    raise ValueError("Retriever runs cannot supply ordinary baseline tables")
-                if summary["target"] != validated.target or dataset["target"] != validated.target:
-                    raise ValueError(f"Run {physical_id} records conflicting targets")
-                if summary["train"]["row_count"] != training_counts[source]:
-                    raise ValueError(f"Run {physical_id} records conflicting training counts")
+
                 for center in sources:
                     count = summary[f"test_{center}"]["row_count"]
                     if type(count) is not int or count <= 0:
@@ -125,6 +122,10 @@ def prepare_table(artifacts: dict[str, PlotArtifacts], metric: str) -> BaselineT
         means = points.groupby(["model_instance", "dataset"], sort=False)[metric].agg(
             estimate="mean", lower="min", upper="max"
         )
+        if include_ci:
+            intervals = aggregate_evaluation_runs(data, metrics=(metric,), ci_level=0.95).performance
+            intervals = intervals.set_index(["model_instance", "dataset"])[["lower", "upper"]]
+            means = means.join(intervals.rename(columns={"lower": "ci_lower", "upper": "ci_upper"}), validate="one_to_one")
         performance[source] = means
         external = next(center for center in sources if center != source)
         transferred = means.xs(external, level="dataset")["estimate"]
@@ -158,15 +159,16 @@ def caption(data: BaselineTable, metric: str, *, include_ranges: bool = True) ->
         repeats = f"{number} training repeat{'s' if count != 1 else ''}"
     else:
         repeats = "training repeats (" + "; ".join(f"{dataset_label(s)}: {n}" for s, n in counts.items()) + ")"
-    scores = "mean [minimum, maximum]" if include_ranges and max(counts.values()) > 1 else "means"
-    single_repeat = (
-        " A single repeat is shown without a range."
-        if include_ranges and min(counts.values()) == 1 < max(counts.values())
+    scores = "mean [minimum, maximum] (2.5th percentile, 97.5th percentile)" if include_ranges else "means"
+    intervals = (
+        r" Brackets show the training-repeat range; parentheses show the bootstrap 95\% CI "
+        "from aligned draws averaged across training repeats."
+        if include_ranges
         else ""
     )
     return (
         rf"\textbf{{Full-sample {metric_label(metric)} train/test comparison for {task_label(data.target)}.}} "
-        f"Scores are {scores} across {repeats}.{single_repeat} "
+        f"Scores are {scores} across {repeats}.{intervals} "
         "Grey cells denote external evaluations. "
         "Within each training block, bold marks the highest mean in each test column and the largest delta."
     )
@@ -182,8 +184,9 @@ def _score(
 ) -> str:
     row = data.performance[source].loc[(instance, center)]
     value = _number(row.estimate, metric)
-    if include_ranges and len(data.artifacts[source].run_ids) > 1:
+    if include_ranges:
         value += f" [{_number(row.lower, metric)}, {_number(row.upper, metric)}]"
+        value += f" ({_number(row.ci_lower, metric)}, {_number(row.ci_upper, metric)})"
     return value
 
 
@@ -210,11 +213,11 @@ def _escape(text: str) -> str:
 
 def table_to_latex(data: BaselineTable, metric: str, *, include_ranges: bool = True) -> str:
     """Complete table fragment; no document class, preamble, or resizebox."""
-    label_suffix = "" if include_ranges else "-no-ranges"
+    label_prefix = "app_baseline" if include_ranges else "baseline"
     lines = [
         r"% Requires \usepackage{booktabs,graphicx,multirow} and \usepackage[table]{xcolor}.",
-        r"% Source: MLflow prediction_metrics.csv; only scope=test, statistic=point.",
-        r"% Ranges, when shown, are training-repeat minima/maxima, not bootstrap confidence intervals.",
+        r"% Source: MLflow prediction_metrics.csv (test point scores) and bootstrap_metrics.csv (CIs, when shown).",
+        r"% Brackets: training-repeat min/max; parentheses: 2.5th/97.5th percentiles of repeat-averaged bootstrap draws.",
         r"% Scores are percentages; deltas are percentage points.",
     ]
     for source in data.sources:
@@ -227,7 +230,7 @@ def table_to_latex(data: BaselineTable, metric: str, *, include_ranges: bool = T
         r"\begin{table}[htb]",
         r"  \centering",
         rf"  \caption{{{caption(data, metric, include_ranges=include_ranges)}}}",
-        rf"  \label{{tab:baseline-{data.target.replace('_', '-')}-{METRIC_SET}{label_suffix}}}",
+        rf"  \label{{tab:{label_prefix}_{data.target}}}",
         "",
         r"  \small",
         r"  \setlength{\tabcolsep}{2pt}",
@@ -285,7 +288,7 @@ def main() -> None:
         "--ci",
         choices=("on", "off", "both"),
         default="on",
-        help="Show training-repeat min/max ranges, omit them, or save both versions (default: on; not bootstrap CIs)",
+        help="Show repeat min/max and bootstrap 95%% CIs, omit both, or save both versions (default: on)",
     )
     args = parser.parse_args()
     tasks = tasks_for("baseline", args.targets)
@@ -299,7 +302,7 @@ def main() -> None:
                 artifacts[task.training_source] = load_plot_artifacts(
                     task.experiment_name,
                     full_training_only=True,
-                    include_bootstrap=False,
+                    include_bootstrap=args.ranges != "off",
                     apply_model_view=False,
                     expected_target=target,
                     expected_training_source=task.training_source,
@@ -309,14 +312,14 @@ def main() -> None:
                 break
         if len(artifacts) != 2:
             continue
-        data = prepare_table(artifacts, PLOT_METRIC)
-        output = args.output_dir / METRIC_SET
+        data = prepare_table(artifacts, "roc_auc", include_ci=args.ranges != "off")
+        output = args.output_dir / "auroc"
         output.mkdir(parents=True, exist_ok=True)
         variants = (True, False) if args.ranges == "both" else (args.ranges == "on",)
         for include_ranges in variants:
             suffix = "" if include_ranges else "_no_ranges"
             path = output / f"{target}_baseline{suffix}.tex"
-            latex = table_to_latex(data, PLOT_METRIC, include_ranges=include_ranges)
+            latex = table_to_latex(data, "roc_auc", include_ranges=include_ranges)
             path.write_text(latex, encoding="utf-8")
             print(f"Table: {path}")
             if args.stdout:

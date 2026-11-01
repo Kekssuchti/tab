@@ -6,6 +6,11 @@ Regenerate with:
 
 Each centrally declared target is skipped, without substitution, until its
 composition MLflow experiment is registered and contains measured runs.
+
+All-model renders also export AUROC summaries to one CSV per task under
+``plots/composition/<target>/composition.csv``. Use ``--csv-only`` to export
+all models without changing figures, ignoring PLOT_MODEL_SET and PLOT_METRIC.
+Values use the original 0–1 scale; min/max describe repeat ranges, not CIs.
 """
 
 from __future__ import annotations
@@ -30,7 +35,7 @@ from src.plotting.defaults import (
     set_plot_style,
 )
 from src.plotting.experiments import MAIN_TARGETS, tasks_for, warn_skipped
-from src.plotting.model_sets import PLOT_METRICS, plot_dir
+from src.plotting.model_sets import MODEL_SET, PLOT_METRICS, plot_dir
 from src.plotting.scientific_figstyle import WIDE, figure_grid, panel_labels, save
 from src.plotting.utils import (
     CompositionBudgetView,
@@ -50,6 +55,7 @@ class DataSettings:
     models: tuple[str, ...] | None = None
     exclude_models: tuple[str, ...] | None = None
     output_dir: Path = plot_dir("composition")
+    csv_dir: Path = config.dir_plots / "composition"
 
 
 @dataclass(frozen=True)
@@ -220,9 +226,7 @@ def make_budget_grid(
     panel_labels(
         axes,
         labels=[
-            f"({row + 1}{chr(ord('a') + column)})"
-            for row in range(len(instances))
-            for column in range(len(views))
+            f"({row + 1}{chr(ord('a') + column)})" for row in range(len(instances)) for column in range(len(views))
         ],
     )
     return fig
@@ -283,6 +287,41 @@ def _format_share(value: float) -> str:
     return f"{value:.1f}".rstrip("0").rstrip(".") + "%"
 
 
+def composition_values(data: CompositionEvaluation) -> pd.DataFrame:
+    """Return exact plotted AUROC summaries for every budget and composition."""
+    table = pd.concat(
+        [view.performance.loc[lambda rows: rows["metric"].eq("roc_auc")] for view in data.budget_views],
+        ignore_index=True,
+    )
+    table = table[
+        [
+            "model_name",
+            "model_instance",
+            "dataset",
+            "total_count",
+            "mimic_count",
+            "tudd_count",
+            "mimic_share",
+            "estimate",
+            "lower",
+            "upper",
+            "run_count",
+        ]
+    ].rename(
+        columns={
+            "dataset": "evaluation_center",
+            "estimate": "auroc_mean",
+            "lower": "auroc_min",
+            "upper": "auroc_max",
+            "run_count": "repeats",
+        }
+    )
+    table.insert(0, "target", data.target)
+    return table.sort_values(
+        ["model_name", "model_instance", "evaluation_center", "total_count", "mimic_share"]
+    ).reset_index(drop=True)
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -293,6 +332,9 @@ def _parse_args() -> argparse.Namespace:
         help="Prediction target to rebuild; repeat for several. Defaults to all three main targets.",
     )
     parser.add_argument("--run-id", action="append", dest="run_ids")
+    parser.add_argument(
+        "--csv-only", action="store_true", help="Export AUROC for all models without rendering figures."
+    )
     return parser.parse_args()
 
 
@@ -316,21 +358,35 @@ def main() -> None:
                 models=DATA.models,
                 exclude_models=DATA.exclude_models,
                 expected_target=task.target,
+                apply_model_view=not args.csv_only,
             )
         except MissingExperimentError as missing:
             warn_skipped(task, missing)
             continue
 
         visual = VISUAL
+        export_csv = args.csv_only or MODEL_SET == "all"
+        metrics = visual.metrics
+        if args.csv_only:
+            metrics = ("roc_auc",)
+        elif export_csv:
+            metrics = tuple(dict.fromkeys((*metrics, "roc_auc")))
         prepared = prepare_composition_evaluation(
             artifacts,
-            metrics=visual.metrics,
+            metrics=metrics,
             ci_level=visual.ci_level,
         )
         print("Selected composition pipeline runs: " + ", ".join(artifacts.run_ids))
+        if export_csv:
+            csv_path = DATA.csv_dir / prepared.target / "composition.csv"
+            csv_path.parent.mkdir(parents=True, exist_ok=True)
+            composition_values(prepared).to_csv(csv_path, index=False)
+            print("values: " + str(csv_path.relative_to(config.dir_root)))
+        if args.csv_only:
+            continue
         for view in prepared.budget_views:
             output_dir = DATA.output_dir / view.target
-            for metric in view.metrics:
+            for metric in visual.metrics:
                 stem = output_dir / f"composition_budget-{view.total_count}"
                 outputs = save(
                     make_figure(view, metric, visual),
@@ -339,12 +395,12 @@ def main() -> None:
                 )
                 for output in outputs:
                     print("figure: " + str(Path(output).relative_to(config.dir_root)))
-        for metric in prepared.metrics:
+        for metric in visual.metrics:
             stem = DATA.output_dir / prepared.target / "composition_by_model"
             outputs = save(
                 make_budget_grid(prepared, metric, visual),
                 str(stem),
-                formats=tuple(dict.fromkeys((*visual.output_formats, "svg"))),
+                formats=tuple(dict.fromkeys((*visual.output_formats, "pdf"))),
             )
             for output in outputs:
                 print("figure: " + str(Path(output).relative_to(config.dir_root)))

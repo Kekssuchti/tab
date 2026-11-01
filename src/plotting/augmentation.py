@@ -12,6 +12,12 @@ rather than replaced by another experiment.
 
 Every panel evaluates the designated target center. The external source is the
 other center, so the figure keeps its training-source identity in the file name.
+
+All-model renders also export both metrics to one CSV per target and direction
+under ``plots/augmentation/<target>/``, independent of the figure metric/view.
+Use ``--csv-only`` to refresh those tables without changing any figures; that
+mode ignores PLOT_MODEL_SET and PLOT_METRIC. Values use the original 0–1 metric
+scale; min/max columns describe repeat ranges, not bootstrap confidence bounds.
 """
 
 from __future__ import annotations
@@ -32,8 +38,8 @@ from src.config import config
 from src.mlflow.evaluation_data import DEFAULT_TRACKING_URI
 from src.plotting.defaults import MetricPanelSettings, dataset_label, metric_label, set_plot_style
 from src.plotting.experiments import DATA_SOURCES, MAIN_TARGETS, tasks_for, warn_skipped
-from src.plotting.model_sets import PLOT_METRICS, plot_dir
-from src.plotting.scientific_figstyle import BASELINE, PALETTE, WIDE, figure_grid, panel_labels, save
+from src.plotting.model_sets import MODEL_SET, PLOT_METRICS, plot_dir
+from src.plotting.scientific_figstyle import PALETTE, WIDE, figure_grid, panel_labels, save
 from src.plotting.utils import (
     FullExternalAugmentation,
     IncompleteExperimentError,
@@ -42,7 +48,7 @@ from src.plotting.utils import (
     load_plot_artifacts,
     prepare_full_external_augmentation,
 )
-from src.plotting.utils.augmentation import COMBINED, EXTERNAL_ONLY, LOCAL_ONLY, reuse_full_pool_runs
+from src.plotting.utils.augmentation import COMBINED, LOCAL_ONLY, reuse_full_pool_runs
 from src.plotting.utils.rendering import (
     instance_plot_styles,
     interval_axis_limits,
@@ -60,6 +66,7 @@ class DataSettings:
     models: tuple[str, ...] | None = None
     exclude_models: tuple[str, ...] | None = None
     output_dir: Path = plot_dir("augmentation")
+    csv_dir: Path = config.dir_plots / "augmentation"
 
 
 @dataclass(frozen=True)
@@ -78,10 +85,6 @@ class VisualSettings(MetricPanelSettings):
     cap_size: float = 1.8
     ci_alpha: float = 0.7
     max_x_ticks: int = 6
-    show_external_baseline: bool = True
-    external_baseline_color: str = BASELINE
-    external_baseline_linestyle: str = "--"
-    external_baseline_alpha: float = 1.0
     axis_padding_fraction: float = 0.08
     local_color: str = PALETTE["blue"]
     combined_color: str = PALETTE["orange"]
@@ -95,8 +98,6 @@ _CONDITION_STYLES = {
     LOCAL_ONLY: {"marker": "o", "linestyle": "-"},
     COMBINED: {"marker": "^", "linestyle": "--"},
 }
-
-EXTERNAL_BASELINE_LABEL = "External-only baseline"
 
 
 def make_full_external_figure(
@@ -119,12 +120,10 @@ def make_full_external_figure(
 
     for ax, instance in zip(axes, data.model_instances, strict=True):
         instance_rows = rows.loc[rows["model_instance"].astype(str).eq(instance)]
-        for condition, members in ((LOCAL_ONLY, (LOCAL_ONLY,)), (COMBINED, (COMBINED, EXTERNAL_ONLY))):
-            cell = instance_rows.loc[instance_rows["training_condition"].isin(members)].sort_values("local_count")
-            if cell.empty:
-                raise ValueError(f"Model {instance!r} has no {condition!r} augmentation cell for {metric!r}")
+        for condition in (LOCAL_ONLY, COMBINED):
+            cell = instance_rows.loc[instance_rows["training_condition"].eq(condition)].sort_values("local_count")
+
             _draw_condition(ax, cell, condition, positions, data, visual)
-        _draw_external_baseline(ax, instance_rows, instance, visual)
         ax.set_ylim(limits)
         ax.grid(axis="both")
         ax.annotate(
@@ -139,11 +138,12 @@ def make_full_external_figure(
             fontweight="bold",
         )
 
-    axes[0].set_ylabel(f"{metric_label(metric)} on {dataset_label(data.local_center)}")
+    for ax in axes[::column_count]:
+        ax.set_ylabel(f"{metric_label(metric)} on {dataset_label(data.local_center)}")
     for ax in _bottom_row(axes, column_count):
         ax.set_xlabel(f"{dataset_label(data.local_center)} training observations")
     legend = _condition_legend(data, visual)
-    fig.legend(*legend, loc="outside upper center", ncol=3)
+    fig.legend(*legend, loc="outside upper center", ncol=2)
     panel_labels(axes)
     return fig
 
@@ -170,37 +170,6 @@ def _draw_condition(
     curve = cell.loc[cell["local_count"].gt(0)].sort_values("local_count").copy()
     curve["position"] = curve["local_count"].astype(int).map(positions).astype(float)
     _draw_curve(ax, curve["position"], curve, color, style, label=condition, visual=visual)
-
-
-def _draw_external_baseline(
-    ax,
-    instance_rows: pd.DataFrame,
-    instance: str,
-    visual: VisualSettings,
-) -> None:
-    """Draw the externally trained model's score as the level local data must beat.
-
-    The value is that model's measured external-only score on this evaluation
-    center, not a fitted threshold, and it is the same number the combined curve
-    starts from at zero local observations. Set the show_external_baseline field
-    of VisualSettings to False to leave the line out.
-    """
-    if not visual.show_external_baseline:
-        return
-    baseline = instance_rows.loc[instance_rows["training_condition"].eq(EXTERNAL_ONLY)]
-    if baseline.empty:
-        return
-    if len(baseline) > 1:
-        raise ValueError(f"Model {instance!r} has {len(baseline)} external-only settings; expected at most one")
-    ax.axhline(
-        visual.score_scale * float(baseline.iloc[0]["estimate"]),
-        color=visual.external_baseline_color,
-        linestyle=visual.external_baseline_linestyle,
-        linewidth=visual.line_width,
-        alpha=visual.external_baseline_alpha,
-        label=EXTERNAL_BASELINE_LABEL,
-        zorder=1,
-    )
 
 
 def _draw_curve(
@@ -253,17 +222,6 @@ def _condition_legend(data: FullExternalAugmentation, visual: VisualSettings) ->
             ),
         )
     ]
-    if visual.show_external_baseline and data.external_only_measured:
-        handles.append(
-            Line2D(
-                [0],
-                [0],
-                color=visual.external_baseline_color,
-                linestyle=visual.external_baseline_linestyle,
-                linewidth=visual.line_width,
-                label=EXTERNAL_BASELINE_LABEL,
-            )
-        )
     return handles, [handle.get_label() for handle in handles]
 
 
@@ -308,6 +266,32 @@ def _bottom_row(axes: list, column_count: int) -> list:
     return axes[len(axes) - (remainder or column_count) :]
 
 
+def augmentation_values(data: FullExternalAugmentation) -> pd.DataFrame:
+    """Put the exact plotted summaries side by side on their original 0–1 scale."""
+    rows = data.performance.loc[lambda frame: frame["dataset"].eq(data.local_center)]
+    keys = ["model_name", "model_instance", "metric", "local_count"]
+    values = ["estimate", "lower", "upper", "run_count"]
+    conditions = []
+    for condition in (LOCAL_ONLY, COMBINED):
+        conditions.append(
+            rows.loc[rows["training_condition"].eq(condition), keys + values].rename(
+                columns={
+                    "estimate": f"{condition}_mean",
+                    "lower": f"{condition}_min",
+                    "upper": f"{condition}_max",
+                    "run_count": f"{condition}_repeats",
+                }
+            )
+        )
+    table = conditions[0].merge(conditions[1], on=keys, how="outer", validate="one_to_one")
+    table.insert(0, "target", data.target)
+    table.insert(1, "evaluation_center", data.local_center)
+    table.insert(2, "external_source", data.external_source)
+    table.insert(3, "external_count", data.external_count)
+    table["combined_minus_local_mean"] = table["combined_mean"] - table["local_only_mean"]
+    return table.sort_values(["model_name", "model_instance", "metric", "local_count"]).reset_index(drop=True)
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -326,6 +310,7 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--run-id", action="append", dest="run_ids")
     parser.add_argument("--seed", type=int, help="Keep augmentation runs with this training_sample_seed.")
+    parser.add_argument("--csv-only", action="store_true", help="Export both metrics and all models without rendering PDFs.")
     return parser.parse_args()
 
 
@@ -336,10 +321,10 @@ def main() -> None:
     if len(tasks) > 1 and run_ids:
         raise SystemExit("--run-id pins one augmentation input; select exactly one target and evaluation center")
     for task in tasks:
-        _run_task(task, run_ids, args.seed)
+        _run_task(task, run_ids, args.seed, csv_only=args.csv_only)
 
 
-def _run_task(task, run_ids: tuple[str, ...] | None, seed: int | None) -> None:
+def _run_task(task, run_ids: tuple[str, ...] | None, seed: int | None, *, csv_only: bool = False) -> None:
     """Scope large sweep frames to one task, including skipped/failed tasks."""
     print(f"\n=== {task.label} [{task.direction}] ({task.experiment_name or 'not registered'})")
     if task.experiment_name is None:
@@ -352,6 +337,7 @@ def _run_task(task, run_ids: tuple[str, ...] | None, seed: int | None) -> None:
             models=DATA.models,
             exclude_models=DATA.exclude_models,
             expected_target=task.target,
+            apply_model_view=not csv_only,
         )
     except MissingExperimentError as missing:
         warn_skipped(task, missing)
@@ -377,6 +363,7 @@ def _run_task(task, run_ids: tuple[str, ...] | None, seed: int | None) -> None:
                 exclude_models=DATA.exclude_models,
                 expected_target=task.target,
                 include_bootstrap=False,
+                apply_model_view=not csv_only,
             )
         except MissingExperimentError as missing:
             print(f"note: reciprocal full-data endpoint unavailable: {missing}", file=sys.stderr)
@@ -392,12 +379,13 @@ def _run_task(task, run_ids: tuple[str, ...] | None, seed: int | None) -> None:
             str(task.training_source),
             VISUAL,
             DATA.output_dir,
+            csv_only=csv_only,
         )
     except IncompleteExperimentError as incomplete:
         warn_skipped(task, incomplete)
 
 
-def _load_single_source_reference(task, source: str) -> PlotArtifacts | None:
+def _load_single_source_reference(task, source: str, *, apply_model_view: bool = True) -> PlotArtifacts | None:
     """Load the declared single-source sweep of one center, when it is registered.
 
     That experiment also supplies the center's learning curves, so its runs carry
@@ -415,6 +403,7 @@ def _load_single_source_reference(task, source: str) -> PlotArtifacts | None:
             exclude_models=DATA.exclude_models,
             expected_target=task.target,
             expected_training_source=source,
+            apply_model_view=apply_model_view,
         )
     except MissingExperimentError as missing:
         print(f"warning: {declared[0].experiment_name!r} reference unavailable: {missing}", file=sys.stderr)
@@ -461,26 +450,34 @@ def _common_roster(*items: PlotArtifacts) -> tuple[PlotArtifacts, ...]:
     )
 
 
-def _run_full_external(task, artifacts, local_center: str, external_source: str, visual, output_dir: Path) -> None:
-    local_reference = _load_single_source_reference(task, local_center)
-    external_reference = _load_single_source_reference(task, external_source)
-    artifacts, local_reference, external_reference = _common_roster(artifacts, local_reference, external_reference)
+def _run_full_external(
+    task, artifacts, local_center: str, external_source: str, visual, output_dir: Path, *, csv_only: bool = False
+) -> None:
+    export_csv = csv_only or MODEL_SET == "all"
+    local_reference = _load_single_source_reference(task, local_center, apply_model_view=not csv_only)
+    artifacts, local_reference = _common_roster(artifacts, local_reference)
     prepared = prepare_full_external_augmentation(
         artifacts,
         local_center=local_center,
         external_source=external_source,
-        metrics=visual.metrics,
+        metrics=("roc_auc", "prc_auc") if export_csv else visual.metrics,
         ci_level=visual.ci_level,
         local_only_artifacts=local_reference,
-        external_only_artifacts=external_reference,
     )
     print("Selected augmentation pipeline runs: " + ", ".join(artifacts.run_ids))
     if prepared.local_only_experiment is not None:
         print(f"Local-only reference experiment: {prepared.local_only_experiment!r}")
     if prepared.dropped_runs:
         print("Unmatched reference runs not drawn (different repeat seeds): " + ", ".join(prepared.dropped_runs))
+    if export_csv:
+        csv_path = DATA.csv_dir / prepared.target / f"{external_source}_to_{local_center}_full_external.csv"
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        augmentation_values(prepared).to_csv(csv_path, index=False)
+        print("values: " + str(csv_path.relative_to(config.dir_root)))
+    if csv_only:
+        return
     output_root = output_dir / prepared.target
-    for metric in prepared.metrics:
+    for metric in visual.metrics:
         stem = output_root / f"{external_source}_to_{local_center}_full_external"
         outputs = save(make_full_external_figure(prepared, metric, visual), str(stem), formats=visual.output_formats)
         for output in outputs:

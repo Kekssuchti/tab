@@ -37,3 +37,4 @@ diagrams/**
 
 # Locally generated clinical summary tables
 /tables/
+.cache/

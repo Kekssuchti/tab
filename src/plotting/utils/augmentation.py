@@ -39,7 +39,6 @@ from src.utils.prediction_tables import PREDICTION_DATASETS
 
 LOCAL_ONLY = "local_only"
 COMBINED = "combined"
-EXTERNAL_ONLY = "external_only"
 
 CONDITION_LABELS = {LOCAL_ONLY: "Local only", COMBINED: "Full external + local"}
 EVALUATION_CENTERS = PREDICTION_DATASETS
@@ -83,6 +82,7 @@ def reuse_full_pool_runs(
             reciprocal.experiment_name,
             pipeline_runs=[physical for run_id in borrowed for physical in reciprocal.physical_run_ids(run_id)],
             models=tuple(reciprocal.metrics["model_instance"].astype(str).drop_duplicates()),
+            apply_model_view=False,  # Keep the caller's already-selected roster, including CSV-only exports.
             tracking_uri=tracking_uri,
         )
         if not set(borrowed).issubset(reciprocal.run_ids):
@@ -127,7 +127,6 @@ class FullExternalAugmentation:
     external_source: str
     external_count: int
     local_counts: tuple[int, ...]
-    external_only_measured: bool
     dropped_runs: tuple[str, ...] = ()
     local_only_experiment: str | None = None
 
@@ -173,7 +172,6 @@ def prepare_full_external_augmentation(
     ci_level: float = 0.95,
     tracking_uri: str = DEFAULT_TRACKING_URI,
     local_only_artifacts: PlotArtifacts | None = None,
-    external_only_artifacts: PlotArtifacts | None = None,
 ) -> FullExternalAugmentation:
     """Prepare F7 with a fixed complete external pool and a varying local count.
 
@@ -181,8 +179,7 @@ def prepare_full_external_augmentation(
     experiment, which is the same sweep the local learning curves use: its
     training-side sample seed and its observed counts are matched cell by cell,
     and only runs whose realized training size confirms the configured count are
-    accepted. The external-only boundary may likewise come from the external
-    source's single-source experiment.
+    accepted.
     """
     selected_metrics, point_data, designs, bootstrap_ids = _read_run_designs(
         artifacts,
@@ -193,12 +190,10 @@ def prepare_full_external_augmentation(
     )
 
     combined = tuple(design for design in designs if design.condition == COMBINED and design.external_is_full)
-    external_only = tuple(design for design in designs if design.condition == EXTERNAL_ONLY)
     local_only = tuple(design for design in designs if design.condition == LOCAL_ONLY)
     if local_only_artifacts is not None:
         reference = _read_reference_designs(
             local_only_artifacts,
-            role=LOCAL_ONLY,
             local_center=local_center,
             external_source=external_source,
             metrics=metrics,
@@ -206,18 +201,6 @@ def prepare_full_external_augmentation(
             expected_target=point_data.target,
         )
         local_only = _merge_cells(local_only, reference.designs, description="local-only")
-        bootstrap_ids = {**bootstrap_ids, **reference.bootstrap_ids}
-    if external_only_artifacts is not None:
-        reference = _read_reference_designs(
-            external_only_artifacts,
-            role=EXTERNAL_ONLY,
-            local_center=local_center,
-            external_source=external_source,
-            metrics=metrics,
-            tracking_uri=tracking_uri,
-            expected_target=point_data.target,
-        )
-        external_only = _merge_cells(external_only, reference.designs, description="external-only")
         bootstrap_ids = {**bootstrap_ids, **reference.bootstrap_ids}
     if not combined:
         raise IncompleteExperimentError(
@@ -234,23 +217,15 @@ def prepare_full_external_augmentation(
             "different augmentation design, not this one."
         )
     external_count = next(iter(external_counts))
-    for design in external_only:
-        if design.external_count != external_count:
-            raise ValueError(
-                f"Run {design.run_id} realizes {design.external_count:,} external observations, but the combined "
-                f"runs fix the complete external pool at {external_count:,}"
-            )
-
     local_counts = tuple(sorted({design.local_count for design in combined}))
     measured_local_only = tuple(design for design in local_only if design.local_count in set(local_counts))
     measured_local_only, dropped_local_only = _matched_local_cells(measured_local_only, combined, local_counts)
-    external_only, dropped_external_only = _selected_external_only(external_only, combined)
 
-    runs = (*external_only, *measured_local_only, *combined)
+    runs = (*measured_local_only, *combined)
     setting_by_run = {design.run_id: _full_external_setting(design) for design in runs}
-    setting_order = _full_external_setting_order(local_counts, measured_zero=bool(external_only))
+    setting_order = _full_external_setting_order(local_counts)
     grouped = _aggregate(
-        (artifacts, local_only_artifacts, external_only_artifacts),
+        (artifacts, local_only_artifacts),
         runs,
         setting_by_run,
         setting_order,
@@ -272,8 +247,7 @@ def prepare_full_external_augmentation(
         external_source=external_source,
         external_count=external_count,
         local_counts=local_counts,
-        external_only_measured=bool(external_only),
-        dropped_runs=(*dropped_local_only, *dropped_external_only),
+        dropped_runs=dropped_local_only,
         local_only_experiment=None if local_only_artifacts is None else local_only_artifacts.experiment_name,
     )
 
@@ -293,7 +267,7 @@ class _RawRun:
 
 @dataclass(frozen=True)
 class _ReferenceDesigns:
-    """Local-only or external-only runs contributed by a single-source experiment."""
+    """Local-only runs contributed by a single-source experiment."""
 
     designs: tuple[_RunDesign, ...]
     bootstrap_ids: dict[str, tuple[float, ...]]
@@ -303,7 +277,6 @@ class _ReferenceDesigns:
 def _read_reference_designs(
     artifacts: PlotArtifacts,
     *,
-    role: str,
     local_center: str,
     external_source: str,
     metrics: Sequence[str],
@@ -321,7 +294,7 @@ def _read_reference_designs(
         artifacts,
         metrics=selected_metrics,
         datasets=PREDICTION_DATASETS,
-        description=f"Augmentation {role} reference",
+        description=f"Augmentation {LOCAL_ONLY} reference",
     )
     if point_data.target != expected_target:
         raise ValueError(
@@ -334,7 +307,7 @@ def _read_reference_designs(
         metrics=selected_metrics,
         target=point_data.target,
         datasets=PREDICTION_DATASETS,
-        description=f"Augmentation {role} reference",
+        description=f"Augmentation {LOCAL_ONLY} reference",
     )
     _require_distinct_sources(local_center, external_source)
 
@@ -346,30 +319,18 @@ def _read_reference_designs(
         if design.uses_retriever:
             raise ValueError(f"Run {run_id} configures custom_retriever; retrieval runs are not augmentation inputs")
         training_size = point_data.training_sizes[str(run_id)]
-        if role == LOCAL_ONLY:
-            if design.sources != (local_center,):
-                skipped.append(str(run_id))
-                continue
-            condition = LOCAL_ONLY
-            local_count = training_size
-            external_count = 0
-        elif role == EXTERNAL_ONLY:
-            if design.sources != (external_source,) or not design.is_full_pool(external_source):
-                skipped.append(str(run_id))
-                continue
-            condition = EXTERNAL_ONLY
-            local_count = 0
-            external_count = training_size
-        else:
-            raise ValueError(f"Unknown augmentation reference role {role!r}")
-        if local_count <= 0 and condition == LOCAL_ONLY:
+        if design.sources != (local_center,):
+            skipped.append(str(run_id))
+            continue
+        local_count = training_size
+        if local_count <= 0:
             raise ValueError(f"Reference run {run_id} has no local observations")
         designs.append(
             _RunDesign(
                 run_id=str(run_id),
-                condition=condition,
+                condition=LOCAL_ONLY,
                 local_count=local_count,
-                external_count=external_count,
+                external_count=0,
                 external_is_full=design.is_full_pool(external_source),
                 training_sample_seed=read_training_sample_seed(client, str(run_id)),
                 training_size=training_size,
@@ -377,7 +338,7 @@ def _read_reference_designs(
         )
     if not designs:
         raise IncompleteExperimentError(
-            f"The {artifacts.experiment_name!r} reference experiment contains no {role} run for "
+            f"The {artifacts.experiment_name!r} reference experiment contains no {LOCAL_ONLY} run for "
             f"{local_center!r}/{external_source!r}"
         )
     return _ReferenceDesigns(designs=tuple(designs), bootstrap_ids=bootstrap_ids, skipped_runs=tuple(skipped))
@@ -506,7 +467,7 @@ def _read_run_designs(
         elif item.external_is_full:
             local_count = item.local_configured or 0
             external_count = item.training_size - local_count
-            condition = EXTERNAL_ONLY if local_count == 0 else COMBINED
+            condition = COMBINED
         else:
             condition = COMBINED if external_count else LOCAL_ONLY
         if local_count <= 0 or external_count < 0 or item.training_size != local_count + external_count:
@@ -560,7 +521,7 @@ def _aggregate(
     ci_level: float,
 ) -> GroupedEvaluation:
     # Settings are independent: keep every repeat of a setting together, but
-    # never concatenate/copy all three full sweeps for one giant groupby.
+    # never concatenate/copy both full sweeps for one giant groupby.
     # Unmatched reference runs are excluded before any concatenation.
     parts = []
     for setting in setting_order:
@@ -634,35 +595,14 @@ def _matched_local_cells(
     return tuple(kept), tuple(design.run_id for design in dropped)
 
 
-def _selected_external_only(
-    external_only: Sequence[_RunDesign],
-    combined: Sequence[_RunDesign],
-) -> tuple[tuple[_RunDesign, ...], tuple[str, ...]]:
-    """Keep only the external-only runs measured with the combined curve's seeds."""
-    if not external_only:
-        return (), ()
-    combined_seeds = {design.training_sample_seed for design in combined}
-    matched = tuple(design for design in external_only if design.training_sample_seed in combined_seeds)
-    if not matched:
-        raise IncompleteExperimentError(
-            "No external-only run shares the repeat seeds of the combined curve: external-only "
-            f"{sorted(design.training_sample_seed for design in external_only)} versus combined "
-            f"{sorted(combined_seeds)}"
-        )
-    dropped = tuple(design.run_id for design in external_only if design.training_sample_seed not in combined_seeds)
-    return matched, dropped
-
-
 def _full_external_setting(design: _RunDesign) -> str:
     if design.condition == LOCAL_ONLY:
         return f"local_only:n{design.local_count}"
-    if design.condition == EXTERNAL_ONLY:
-        return "combined:n0"
     return f"combined:n{design.local_count}"
 
 
-def _full_external_setting_order(local_counts: Sequence[int], *, measured_zero: bool) -> tuple[str, ...]:
-    order = ["combined:n0"] if measured_zero else []
+def _full_external_setting_order(local_counts: Sequence[int]) -> tuple[str, ...]:
+    order = []
     for count in local_counts:
         order.extend((f"local_only:n{count}", f"combined:n{count}"))
     return tuple(order)
