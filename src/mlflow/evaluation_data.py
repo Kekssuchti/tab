@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 
 from mlflow import MlflowClient
+from mlflow.artifacts import download_artifacts
 from mlflow.entities import Experiment, Run
 from mlflow.exceptions import MlflowException
+from mlflow.utils.uri import is_local_uri
 from src.mlflow.tracking_contract import (
     ARTIFACT_BOOTSTRAP_METRICS,
     ARTIFACT_CLASSIFICATION_METRICS,
@@ -94,12 +96,10 @@ def load_evaluation_data(
         for parent in _runs(client, experiment):
             if requested_runs and not requested_runs.intersection(_run_selectors(parent)):
                 continue
-            try:
-                local_path = client.download_artifacts(parent.info.run_id, ARTIFACT_CLASSIFICATION_METRICS)
-            except MlflowException:
+            frame = _read_artifact_csv(parent, ARTIFACT_CLASSIFICATION_METRICS, tracking_uri=tracking_uri)
+            if frame is None:
                 continue
 
-            frame = pd.read_csv(Path(local_path))
             _validate_plotting_frame(frame, parent.info.run_id)
             if requested_models:
                 selector_columns = [column for column in _MODEL_SELECTOR_COLUMNS if column in frame]
@@ -145,14 +145,13 @@ def load_bootstrap_data(
         for parent in _runs(client, experiment):
             if requested_runs and not requested_runs.intersection(_run_selectors(parent)):
                 continue
-            try:
-                bootstrap_path = client.download_artifacts(parent.info.run_id, ARTIFACT_BOOTSTRAP_METRICS)
-                metrics_path = client.download_artifacts(parent.info.run_id, ARTIFACT_CLASSIFICATION_METRICS)
-            except MlflowException:
+            bootstrap = _read_artifact_csv(parent, ARTIFACT_BOOTSTRAP_METRICS, tracking_uri=tracking_uri)
+            if bootstrap is None:
+                continue
+            metrics = _read_artifact_csv(parent, ARTIFACT_CLASSIFICATION_METRICS, tracking_uri=tracking_uri)
+            if metrics is None:
                 continue
 
-            bootstrap = pd.read_csv(Path(bootstrap_path))
-            metrics = pd.read_csv(Path(metrics_path))
             _validate_plotting_frame(metrics, parent.info.run_id)
             required = {"dataset", "metric", "bootstrap_id"}
             missing = sorted(required - set(bootstrap.columns))
@@ -230,6 +229,30 @@ def load_bootstrap_data(
     if not compact:
         combined["train_sources"] = combined["train_sources"].map(_parse_sources)
     return combined
+
+
+def _read_artifact_csv(parent: Run, artifact: str, *, tracking_uri: str) -> pd.DataFrame | None:
+    """Read local artifacts in place and remove remote downloads after parsing.
+
+    Use the physical artifact URI: MLflow's ``runs:/`` wrapper copies even local
+    files into temporary directories and can disguise disk errors as missing
+    artifacts. Only genuinely missing artifacts may be skipped.
+    """
+    artifact_uri = f"{parent.info.artifact_uri.rstrip('/')}/{artifact}"
+    try:
+        if is_local_uri(parent.info.artifact_uri, is_tracking_or_registry_uri=False):
+            path = download_artifacts(artifact_uri=artifact_uri, tracking_uri=tracking_uri)
+            return pd.read_csv(path)
+        with TemporaryDirectory(prefix="tab-evaluation-") as directory:
+            path = download_artifacts(artifact_uri=artifact_uri, dst_path=directory, tracking_uri=tracking_uri)
+            return pd.read_csv(path)
+    except MlflowException as error:
+        if error.error_code == "RESOURCE_DOES_NOT_EXIST":
+            return None
+        raise MlflowException(
+            f"Could not load {artifact!r} for pipeline run {parent.info.run_id}: {error}",
+            error_code=error.error_code,
+        ) from error
 
 
 def _experiments(client: MlflowClient, names: str | Sequence[str]) -> list[Experiment]:

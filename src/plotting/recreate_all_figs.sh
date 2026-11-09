@@ -13,6 +13,7 @@ steps=(
     src.plotting.baseline_transfer
     src.plotting.training_source_contrast
     src.plotting.sample_size
+    src.plotting.sample_size_timing
     src.plotting.training_composition
     src.plotting.augmentation
 #    src.plotting.ablation_estimators

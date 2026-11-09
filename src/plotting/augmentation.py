@@ -36,7 +36,7 @@ from matplotlib.lines import Line2D
 from mlflow import MlflowClient
 from src.config import config
 from src.mlflow.evaluation_data import DEFAULT_TRACKING_URI
-from src.plotting.defaults import MetricPanelSettings, dataset_label, metric_label, set_plot_style
+from src.plotting.defaults import DATASET_COLORS, MetricPanelSettings, dataset_label, metric_label, set_plot_style
 from src.plotting.experiments import DATA_SOURCES, MAIN_TARGETS, tasks_for, warn_skipped
 from src.plotting.model_sets import MODEL_SET, PLOT_METRICS, plot_dir
 from src.plotting.scientific_figstyle import PALETTE, WIDE, figure_grid, panel_labels, save
@@ -86,8 +86,7 @@ class VisualSettings(MetricPanelSettings):
     ci_alpha: float = 0.7
     max_x_ticks: int = 6
     axis_padding_fraction: float = 0.08
-    local_color: str = PALETTE["blue"]
-    combined_color: str = PALETTE["orange"]
+    combined_color: str = PALETTE["purple"]
     output_formats: tuple[str, ...] = ("pdf",)
 
 
@@ -165,7 +164,7 @@ def _draw_condition(
     data: FullExternalAugmentation,
     visual: VisualSettings,
 ) -> None:
-    color = visual.local_color if condition == LOCAL_ONLY else visual.combined_color
+    color = DATASET_COLORS[data.local_center] if condition == LOCAL_ONLY else visual.combined_color
     style = _CONDITION_STYLES[condition]
     curve = cell.loc[cell["local_count"].gt(0)].sort_values("local_count").copy()
     curve["position"] = curve["local_count"].astype(int).map(positions).astype(float)
@@ -214,7 +213,7 @@ def _condition_legend(data: FullExternalAugmentation, visual: VisualSettings) ->
             label=label,
         )
         for condition, color, label in (
-            (LOCAL_ONLY, visual.local_color, f"Local {dataset_label(data.local_center)} only"),
+            (LOCAL_ONLY, DATASET_COLORS[data.local_center], f"Local {dataset_label(data.local_center)} only"),
             (
                 COMBINED,
                 visual.combined_color,
@@ -310,7 +309,9 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--run-id", action="append", dest="run_ids")
     parser.add_argument("--seed", type=int, help="Keep augmentation runs with this training_sample_seed.")
-    parser.add_argument("--csv-only", action="store_true", help="Export both metrics and all models without rendering PDFs.")
+    parser.add_argument(
+        "--csv-only", action="store_true", help="Export both metrics and all models without rendering PDFs."
+    )
     return parser.parse_args()
 
 

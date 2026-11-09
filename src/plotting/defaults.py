@@ -89,8 +89,8 @@ TASK_COLORS = {
 TASK_NAMES = {
     "mortality": "Mortality",
     "LOS": "Length of stay",
-    "LOS7": "LOS > 7 d",
-    "hours_to_readmit_72": "Readmission within 72h",
+    "LOS7": "Prolonged length-of-stay",
+    "hours_to_readmit_72": "Early readmission",
 }
 TASK_ORDER = ["mortality", "LOS7", "hours_to_readmit_72"]
 

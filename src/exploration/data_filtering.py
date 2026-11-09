@@ -147,6 +147,7 @@ def _(df_mimic):
     import seaborn as sns
     import numpy as np
     import matplotlib.pyplot as plt
+    from src.plotting.defaults import PALETTE 
 
     df_mimic
     missing_per_row = df_mimic.isna().sum(axis=1)
@@ -154,21 +155,25 @@ def _(df_mimic):
     ax = sns.histplot(
         missing_per_row, 
         bins=np.arange(missing_per_row.max() + 2) - 0.5,
+        color=PALETTE["red"]
     )
     ax.set(xlabel="Number of missing features")
     plt.tight_layout()
     plt.axvline(x=15.5, color='red', linestyle=':', linewidth=2)
     plt.savefig("./plots/custom/feature_missingness_mimic.pdf")
     plt.show()
-
-    return np, plt, sns
+    return PALETTE, np, plt, sns
 
 
 @app.cell
-def _(df_tudd, np, plt, sns):
+def _(PALETTE, df_tudd, np, plt, sns):
     missing_per_row_tudd = df_tudd.isna().sum(axis=1)
 
-    ax2 = sns.histplot(missing_per_row_tudd, bins=np.arange(missing_per_row_tudd.max() + 2) - 0.5)
+    ax2 = sns.histplot(
+        missing_per_row_tudd,
+        bins=np.arange(missing_per_row_tudd.max() + 2) - 0.5,
+        color=PALETTE["blue"]
+    )
     ax2.set(xlabel="Number of missing features")
     plt.tight_layout()
     plt.axvline(x=15.5, color='red', linestyle=':', linewidth=2)
@@ -178,12 +183,14 @@ def _(df_tudd, np, plt, sns):
 
 
 @app.cell
-def _(df_mimic_read, np, plt, sns):
+def _(PALETTE, df_mimic_read, np, plt, sns):
     missing_per_row_read = df_mimic_read.isna().sum(axis=1)
 
     ax_r = sns.histplot(
         missing_per_row_read, 
         bins=np.arange(missing_per_row_read.max() + 2) - 0.5,
+        color=PALETTE["red"]
+
     )
     ax_r.set(xlabel="Number of missing features")
     plt.tight_layout()
@@ -194,10 +201,13 @@ def _(df_mimic_read, np, plt, sns):
 
 
 @app.cell
-def _(df_tudd_read, np, plt, sns):
+def _(PALETTE, df_tudd_read, np, plt, sns):
     missing_per_row_read_tudd = df_tudd_read.isna().sum(axis=1)
 
-    ax2_r = sns.histplot(missing_per_row_read_tudd, bins=np.arange(missing_per_row_read_tudd.max() + 2) - 0.5)
+    ax2_r = sns.histplot(
+        missing_per_row_read_tudd,
+        bins=np.arange(missing_per_row_read_tudd.max() + 2) - 0.5,
+        color=PALETTE["blue"])
     ax2_r.set(xlabel="Number of missing features")
     plt.tight_layout()
     plt.axvline(x=15.5, color='red', linestyle=':', linewidth=2)

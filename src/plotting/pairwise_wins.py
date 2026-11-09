@@ -94,6 +94,8 @@ class VisualSettings:
     cross_cell_digits: int = 0
     # One metric is one row of the paired forest.
     paired_row_height: float = 0.34
+    shade_external_panels: bool = True
+    external_panel_color: str = "#F7F7F7"
     rank_diagram_height: float = 1.6
     trajectory_height: float = 1.7
     movement_height: float = 1.6
@@ -218,6 +220,8 @@ def make_paired_forest_figure(summary: PairwiseSummary, visual: VisualSettings =
         rows = summary.forest.loc[summary.forest["metric"].eq(metric)]
         for dataset_index, dataset in enumerate(datasets):
             ax = axes[metric_index, dataset_index]
+            if visual.shade_external_panels and dataset == summary.external_dataset:
+                ax.set_facecolor(visual.external_panel_color)
             panel = rows.loc[rows["dataset"].eq(dataset)].set_index("model_instance").loc[instances].reset_index()
             show_intervals = summary.ci_level is not None
             draw_model_forest(
