@@ -144,37 +144,106 @@ def _(df_tudd_filter):
 
 @app.cell
 def _(df_mimic):
+    df_mimic
+    return
+
+
+@app.cell
+def _(config, np):
+    from src.utils.dataset_utils import _convert_units, remove_impossible_values, _get_cols_from_json, _get_feature_cols, remove_unused_columns, _filter_reasonable_los, _filter_childs, _clip_max_age
+    from pathlib import Path
+
+    def preprocess_except_missingness(
+        df,
+        df_origin,
+        readmission: bool,
+        data_limit_config_path: Path = config.dir_configs / "data_limits.json",
+        data_cols_config_path: Path = config.dir_configs / "data_cols.json",
+    ):
+        df.replace([np.inf, -np.inf], np.nan, inplace=True)
+
+        df = _convert_units(df, df_origin)
+        df, rm_count = remove_impossible_values(df, data_limit_config_path)
+
+        all_cols = _get_cols_from_json(data_cols_config_path, readmission)
+        feature_cols = _get_feature_cols(all_cols, readmission)
+
+        df = remove_unused_columns(df, all_cols)
+
+        df = _filter_reasonable_los(df, 24, 24 * 100)
+
+        df = _filter_childs(df, min_age=18)
+
+        df = _clip_max_age(df, max_age=91)
+
+        if readmission:
+            # drop dead patients -> cannot readmit
+            df = df.loc[df["mortality"] == 0].copy()
+            df = df.drop(columns=["mortality"])
+
+        return df
+
+    return (preprocess_except_missingness,)
+
+
+@app.cell
+def _():
     import seaborn as sns
     import numpy as np
     import matplotlib.pyplot as plt
     from src.plotting.defaults import PALETTE 
+    from matplotlib.ticker import MaxNLocator
 
-    df_mimic
-    missing_per_row = df_mimic.isna().sum(axis=1)
+    return MaxNLocator, PALETTE, np, plt, sns
+
+
+@app.cell
+def _(
+    MaxNLocator,
+    PALETTE,
+    df_mimic,
+    np,
+    plt,
+    preprocess_except_missingness,
+    sns,
+):
+    df_mimic_plot_preped = preprocess_except_missingness(df_mimic, "mimic", False)
+    missing_per_row = df_mimic_plot_preped.isna().sum(axis=1)
 
     ax = sns.histplot(
         missing_per_row, 
-        bins=np.arange(missing_per_row.max() + 2) - 0.5,
-        color=PALETTE["red"]
+        bins=np.arange(missing_per_row.max() + 2)-0.5,
+        color=PALETTE["red"],
     )
-    ax.set(xlabel="Number of missing features")
+    ax.set(xlabel="Number of missing features per patient",ylabel="Number of patients")
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
     plt.tight_layout()
     plt.axvline(x=15.5, color='red', linestyle=':', linewidth=2)
     plt.savefig("./plots/custom/feature_missingness_mimic.pdf")
     plt.show()
-    return PALETTE, np, plt, sns
+    return
 
 
 @app.cell
-def _(PALETTE, df_tudd, np, plt, sns):
-    missing_per_row_tudd = df_tudd.isna().sum(axis=1)
+def _(
+    MaxNLocator,
+    PALETTE,
+    df_tudd,
+    np,
+    plt,
+    preprocess_except_missingness,
+    sns,
+):
+    df_tudd_plot_preped = preprocess_except_missingness(df_tudd, "tudd", False)
+    missing_per_row_tudd = df_tudd_plot_preped.isna().sum(axis=1)
 
     ax2 = sns.histplot(
         missing_per_row_tudd,
         bins=np.arange(missing_per_row_tudd.max() + 2) - 0.5,
         color=PALETTE["blue"]
     )
-    ax2.set(xlabel="Number of missing features")
+    ax2.set(xlabel="Number of missing features per patient",ylabel="Number of patients")
+    ax2.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
     plt.tight_layout()
     plt.axvline(x=15.5, color='red', linestyle=':', linewidth=2)
     plt.savefig("./plots/custom/feature_missingness_tudd.pdf")
@@ -183,8 +252,17 @@ def _(PALETTE, df_tudd, np, plt, sns):
 
 
 @app.cell
-def _(PALETTE, df_mimic_read, np, plt, sns):
-    missing_per_row_read = df_mimic_read.isna().sum(axis=1)
+def _(
+    MaxNLocator,
+    PALETTE,
+    df_mimic_read,
+    np,
+    plt,
+    preprocess_except_missingness,
+    sns,
+):
+    df_mimic_plot_preped_read = preprocess_except_missingness(df_mimic_read, "mimic", True)
+    missing_per_row_read = df_mimic_plot_preped_read.isna().sum(axis=1)
 
     ax_r = sns.histplot(
         missing_per_row_read, 
@@ -192,7 +270,8 @@ def _(PALETTE, df_mimic_read, np, plt, sns):
         color=PALETTE["red"]
 
     )
-    ax_r.set(xlabel="Number of missing features")
+    ax_r.set(xlabel="Number of missing features per patient",ylabel="Number of patients")
+    ax_r.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
     plt.tight_layout()
     plt.axvline(x=15.5, color='red', linestyle=':', linewidth=2)
     plt.savefig("./plots/custom/feature_missingness_read_mimic.pdf")
@@ -201,14 +280,26 @@ def _(PALETTE, df_mimic_read, np, plt, sns):
 
 
 @app.cell
-def _(PALETTE, df_tudd_read, np, plt, sns):
-    missing_per_row_read_tudd = df_tudd_read.isna().sum(axis=1)
+def _(
+    MaxNLocator,
+    PALETTE,
+    df_tudd_read,
+    np,
+    plt,
+    preprocess_except_missingness,
+    sns,
+):
+    df_tudd_plot_preped_read = preprocess_except_missingness(df_tudd_read, "tudd", True)
+
+    missing_per_row_read_tudd = df_tudd_plot_preped_read.isna().sum(axis=1)
 
     ax2_r = sns.histplot(
         missing_per_row_read_tudd,
         bins=np.arange(missing_per_row_read_tudd.max() + 2) - 0.5,
         color=PALETTE["blue"])
-    ax2_r.set(xlabel="Number of missing features")
+
+    ax2_r.set(xlabel="Number of missing features per patient",ylabel="Number of patients")
+    ax2_r.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
     plt.tight_layout()
     plt.axvline(x=15.5, color='red', linestyle=':', linewidth=2)
     plt.savefig("./plots/custom/feature_missingness_read_tudd.pdf")

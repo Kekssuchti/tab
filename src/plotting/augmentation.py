@@ -86,7 +86,7 @@ class VisualSettings(MetricPanelSettings):
     ci_alpha: float = 0.7
     max_x_ticks: int = 6
     axis_padding_fraction: float = 0.08
-    combined_color: str = PALETTE["purple"]
+    combined_color: str = PALETTE["green"]
     output_formats: tuple[str, ...] = ("pdf",)
 
 
