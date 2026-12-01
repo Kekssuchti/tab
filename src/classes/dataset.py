@@ -1,3 +1,4 @@
+from os import makedirs
 from pathlib import Path
 
 import pandas as pd
@@ -76,6 +77,9 @@ class Dataset:
 
     def _load_data(self) -> dict[DatasetOrigin, pd.DataFrame]:
         """Load the filtered files required by the configured clinical target."""
+
+        filter_path = config.dir_data / "filtered"
+        makedirs(filter_path, exist_ok=True)
 
         required_paths = [
             config.dir_data / "filtered" / data_file.file_name for data_file in self._task.data_files.values()
